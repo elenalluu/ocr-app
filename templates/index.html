@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Early Modern Book OCR</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <div class="container">
+    <header>
+      <h1>Early Modern Book OCR</h1>
+      <p class="subtitle">Extract and correct text from 16th–17th century printed books</p>
+    </header>
+
+    <main>
+      <!-- Upload Zone -->
+      <section class="card" id="upload-section">
+        <h2>1. Upload PDF</h2>
+        <div class="drop-zone" id="drop-zone">
+          <div class="drop-icon">📄</div>
+          <p class="drop-label">Drag &amp; drop a PDF here</p>
+          <p class="drop-sub">or</p>
+          <label class="file-btn" for="file-input">Browse file</label>
+          <input type="file" id="file-input" accept=".pdf" hidden>
+          <p class="file-name" id="file-name"></p>
+        </div>
+      </section>
+
+      <!-- Language Selector -->
+      <section class="card" id="language-section">
+        <h2>2. Select Language</h2>
+        <div class="lang-buttons">
+          <button class="lang-btn active" data-lang="latin">Latin</button>
+          <button class="lang-btn" data-lang="french">French</button>
+          <button class="lang-btn" data-lang="german">German</button>
+          <button class="lang-btn" data-lang="italian">Italian</button>
+        </div>
+      </section>
+
+      <!-- Mode Toggle -->
+      <section class="card" id="mode-section">
+        <h2>3. Extraction Mode</h2>
+        <div class="mode-toggle">
+          <label class="mode-option">
+            <input type="radio" name="mode" value="embedded" checked>
+            <span class="mode-box">
+              <strong>Use embedded text layer</strong>
+              <small>Faster — works when the PDF already contains OCR text (e.g. Google Books)</small>
+            </span>
+          </label>
+          <label class="mode-option">
+            <input type="radio" name="mode" value="re-ocr">
+            <span class="mode-box">
+              <strong>Re-OCR with Tesseract</strong>
+              <small>Slower — use for image-only PDFs or when embedded text is poor quality</small>
+            </span>
+          </label>
+        </div>
+      </section>
+
+      <!-- Process Button -->
+      <section class="card" id="action-section">
+        <button class="process-btn" id="process-btn" disabled>Process PDF</button>
+
+        <!-- Progress -->
+        <div class="progress-area" id="progress-area" hidden>
+          <div class="spinner"></div>
+          <p class="status-text" id="status-text">Processing…</p>
+        </div>
+
+        <!-- Error -->
+        <div class="error-box" id="error-box" hidden>
+          <p id="error-msg"></p>
+        </div>
+      </section>
+
+      <!-- Result -->
+      <section class="card result-card" id="result-section" hidden>
+        <h2>Result</h2>
+        <div class="result-meta" id="result-meta"></div>
+        <div class="preview-box" id="preview-box"></div>
+        <a class="download-btn" id="download-btn" href="#" download>
+          Download Word Document (.docx)
+        </a>
+        <button class="reset-btn" id="reset-btn">Process another PDF</button>
+      </section>
+    </main>
+
+    <footer>
+      <p>Requires Tesseract 5 · Poppler · Python 3.10+</p>
+    </footer>
+  </div>
+
+  <script>
+    // ─── State ────────────────────────────────────────────────────────────────
+    let selectedFile = null;
+    let selectedLang = 'latin';
+
+    // ─── Elements ─────────────────────────────────────────────────────────────
+    const dropZone    = document.getElementById('drop-zone');
+    const fileInput   = document.getElementById('file-input');
+    const fileName    = document.getElementById('file-name');
+    const langBtns    = document.querySelectorAll('.lang-btn');
+    const processBtn  = document.getElementById('process-btn');
+    const progressArea = document.getElementById('progress-area');
+    const statusText  = document.getElementById('status-text');
+    const errorBox    = document.getElementById('error-box');
+    const errorMsg    = document.getElementById('error-msg');
+    const resultSection = document.getElementById('result-section');
+    const resultMeta  = document.getElementById('result-meta');
+    const previewBox  = document.getElementById('preview-box');
+    const downloadBtn = document.getElementById('download-btn');
+    const resetBtn    = document.getElementById('reset-btn');
+
+    // ─── File input ───────────────────────────────────────────────────────────
+    fileInput.addEventListener('change', () => {
+      if (fileInput.files.length) setFile(fileInput.files[0]);
+    });
+
+    dropZone.addEventListener('click', (e) => {
+      if (!e.target.classList.contains('file-btn')) fileInput.click();
+    });
+
+    dropZone.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      dropZone.classList.add('drag-over');
+    });
+    dropZone.addEventListener('dragleave', () => dropZone.classList.remove('drag-over'));
+    dropZone.addEventListener('drop', (e) => {
+      e.preventDefault();
+      dropZone.classList.remove('drag-over');
+      const file = e.dataTransfer.files[0];
+      if (file && file.name.toLowerCase().endsWith('.pdf')) {
+        setFile(file);
+      } else {
+        showError('Please drop a PDF file.');
+      }
+    });
+
+    function setFile(file) {
+      selectedFile = file;
+      const sizeKB = (file.size / 1024).toFixed(0);
+      fileName.textContent = `${file.name} (${sizeKB} KB)`;
+      dropZone.classList.add('has-file');
+      updateProcessBtn();
+    }
+
+    // ─── Language buttons ─────────────────────────────────────────────────────
+    langBtns.forEach(btn => {
+      btn.addEventListener('click', () => {
+        langBtns.forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        selectedLang = btn.dataset.lang;
+      });
+    });
+
+    // ─── Enable/disable process button ────────────────────────────────────────
+    function updateProcessBtn() {
+      processBtn.disabled = !selectedFile;
+    }
+
+    // ─── Process ──────────────────────────────────────────────────────────────
+    processBtn.addEventListener('click', async () => {
+      if (!selectedFile) return;
+
+      const mode = document.querySelector('input[name="mode"]:checked').value;
+
+      // UI: show progress
+      processBtn.disabled = true;
+      hideError();
+      resultSection.hidden = true;
+      progressArea.hidden = false;
+      statusText.textContent = mode === 're-ocr'
+        ? 'Running Tesseract OCR… this may take a minute.'
+        : 'Extracting embedded text…';
+
+      const formData = new FormData();
+      formData.append('pdf', selectedFile);
+      formData.append('language', selectedLang);
+      formData.append('mode', mode);
+
+      try {
+        const resp = await fetch('/process', { method: 'POST', body: formData });
+        const data = await resp.json();
+
+        if (!resp.ok || data.error) {
+          throw new Error(data.error || 'Server error');
+        }
+
+        // Show result
+        progressArea.hidden = true;
+        resultMeta.textContent = `${data.page_count} page${data.page_count !== 1 ? 's' : ''} processed`;
+        previewBox.textContent = data.preview || '(no preview available)';
+        downloadBtn.href = `/download/${data.filename}`;
+        resultSection.hidden = false;
+
+      } catch (err) {
+        progressArea.hidden = true;
+        showError(err.message);
+        processBtn.disabled = false;
+      }
+    });
+
+    // ─── Reset ────────────────────────────────────────────────────────────────
+    resetBtn.addEventListener('click', () => {
+      selectedFile = null;
+      fileInput.value = '';
+      fileName.textContent = '';
+      dropZone.classList.remove('has-file');
+      resultSection.hidden = true;
+      hideError();
+      processBtn.disabled = true;
+    });
+
+    // ─── Error helpers ────────────────────────────────────────────────────────
+    function showError(msg) {
+      errorMsg.textContent = msg;
+      errorBox.hidden = false;
+    }
+    function hideError() {
+      errorBox.hidden = true;
+      errorMsg.textContent = '';
+    }
+  </script>
+</body>
+</html>
